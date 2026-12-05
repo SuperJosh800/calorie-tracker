@@ -92,7 +92,10 @@ export function AccountCard({ sync }: { sync: Sync }) {
           <p className={`hint account-status${sync.status.state === 'error' ? ' error' : ''}`} aria-live="polite">
             {statusText(sync)}
           </p>
-          <p className="hint">Your diary, weigh-ins, foods and goals sync with {new URL(sync.server).host} whenever they change.</p>
+          <p className="hint">
+            Your diary, weigh-ins, foods and goals sync with {new URL(sync.server).host} whenever they change. They're
+            encrypted on this device first, so nobody with access to the server can read them.
+          </p>
           <div className="button-row">
             <button className="btn grow" onClick={() => void sync.sync()} disabled={sync.status.state === 'syncing'}>
               Sync now
@@ -108,6 +111,16 @@ export function AccountCard({ sync }: { sync: Sync }) {
             Sign in to your own server to keep the same diary on your phone and the website, and to keep it safe if you lose
             your phone. Use the address from Tailscale on your server.
           </p>
+          <p className="hint">
+            Your diary is encrypted with your password before it leaves this device, so whoever runs the server can't read
+            it. Choose a strong password and don't forget it: it can't be reset, and the copy on the server can't be
+            unlocked without it.
+          </p>
+          {sync.status.state === 'error' && (
+            <p className="notice error" role="alert">
+              {sync.status.message}
+            </p>
+          )}
           <AccountForm sync={sync} />
         </>
       )}

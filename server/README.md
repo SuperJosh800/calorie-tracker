@@ -4,8 +4,14 @@ Accounts and sync run on [PocketBase](https://pocketbase.io), a single program w
 on your own Linux server. [Tailscale](https://tailscale.com) makes it reachable over HTTPS from your own
 devices only, without opening any ports on your router.
 
-Each account stores one copy of its diary, weigh-ins, foods and goals. Only the signed-in owner can read or
+Each account stores one copy of its diary, weigh-ins, foods and goals. Only the signed-in owner can fetch or
 change it (see `pb_migrations/`).
+
+Diaries are end-to-end encrypted. The app turns your password into a login password for the server and a separate
+key that never leaves your devices, and encrypts the diary with that key before uploading it (see `src/e2e.ts`).
+So whoever runs the server, including the admin dashboard, only sees scrambled data and never your real password.
+The server refuses diaries that aren't encrypted. A forgotten password can't be reset to unlock the copy on the
+server; the diary is still on the phone, so sign up again and it uploads again.
 
 ## Install
 
@@ -17,7 +23,7 @@ curl -fsSL https://raw.githubusercontent.com/SuperJosh800/calorie-tracker/main/s
 
 This creates a `calorie-backend` user, installs PocketBase in `/opt/calorie-backend`, and runs it as the
 `calorie-backend` systemd service, listening only on `127.0.0.1:8090`. Running the same command again updates it
-and keeps your data.
+and keeps your data. Update it after pulling new app versions, so the server has the latest rules.
 
 Create the admin login for the dashboard (use your own email and a strong password):
 

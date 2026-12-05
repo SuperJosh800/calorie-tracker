@@ -1,13 +1,15 @@
 import PocketBase, { ClientResponseError, LocalAuthStore, type RecordModel } from 'pocketbase'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Backup } from './components/SettingsView'
+import { deriveKeys, exportKey, importKey, isSealed, seal, unseal } from './e2e'
 import { DEFAULT_PROFILE, DEFAULT_SETTINGS } from './types'
 import { usePersistentState } from './util'
 
 /*
  * Account sync with your own PocketBase server (see server/README.md).
  *
- * Each account has one record holding the whole diary. Every device remembers a fingerprint of what it last
+ * Each account has one record holding the whole diary, end-to-end encrypted (see e2e.ts), so the server only
+ * ever stores scrambled data. Every device remembers a fingerprint of what it last
  * synced, so it can tell which side changed each entry, weigh-in, food and setting since then (a three-way
  * merge). Edits and deletions made on two devices in between syncs are both kept; if the same item was changed
  * on both, this device's version wins.
@@ -147,6 +149,30 @@ const readBase = (userId: string): Fingerprint | undefined => {
 const writeBase = (userId: string, fp?: Fingerprint) =>
   fp ? localStorage.setItem(BASE_KEY, JSON.stringify({ user: userId, fp })) : localStorage.removeItem(BASE_KEY)
 
+// The diary key is kept on this device only, for the signed-in account.
+const KEY_STORE = 'ct.diaryKey'
+async function readKey(userId: string) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY_STORE) ?? 'null') as { user: string; key: string } | null
+    return saved?.user === userId ? await importKey(saved.key) : undefined
+  } catch {
+    return undefined
+  }
+}
+const writeKey = async (userId: string, key: CryptoKey) =>
+  localStorage.setItem(KEY_STORE, JSON.stringify({ user: userId, key: await exportKey(key) }))
+
+/** Signs in, waiting out the server's limit of two sign-in attempts every three seconds if it's hit. */
+async function authWithPassword(pb: PocketBase, email: string, password: string) {
+  try {
+    return await pb.collection('users').authWithPassword(email, password)
+  } catch (e) {
+    if (!(e instanceof ClientResponseError && e.status === 429)) throw e
+    await new Promise((r) => setTimeout(r, 3500))
+    return pb.collection('users').authWithPassword(email, password)
+  }
+}
+
 const client = (url: string) => {
   const pb = new PocketBase(url, new LocalAuthStore('ct.auth'))
   pb.autoCancellation(false)
@@ -171,13 +197,21 @@ export function useSync(data: Backup, apply: (data: Backup) => void) {
   const signOut = useCallback(() => {
     if (pb?.authStore.record) writeBase(pb.authStore.record.id)
     pb?.authStore.clear()
+    localStorage.removeItem(KEY_STORE)
     setEmail(undefined)
     setStatus({ state: 'idle' })
   }, [pb])
 
-  const runSync = useCallback(async (client: PocketBase): Promise<void> => {
+  const runSync = useCallback(async (client: PocketBase, diaryKey?: CryptoKey): Promise<void> => {
     const userId = client.authStore.record?.id
     if (!userId) return
+    const key = diaryKey ?? (await readKey(userId))
+    if (!key) {
+      // Signed in with a version of the app from before encryption.
+      signOut()
+      setStatus({ state: 'error', message: 'Sign in again to turn on encryption for your diary.' })
+      return
+    }
     setStatus({ state: 'syncing' })
     try {
       const backups = client.collection('backups')
@@ -187,10 +221,19 @@ export function useSync(data: Backup, apply: (data: Backup) => void) {
       })
       const local = dataRef.current
       const base = readBase(userId)
-      const remote = record ? normalize(record.data as Partial<Backup>) : undefined
+      let remote: Backup | undefined
+      if (record && isSealed(record.data)) {
+        const plain = await unseal(key, record.data).catch(() => {
+          throw new Error("Couldn't unlock the diary on your server. Sign out, then sign in again with your current password.")
+        })
+        remote = normalize(plain as Partial<Backup>)
+      } else if (record) {
+        // Saved before encryption was added; it's replaced with an encrypted copy below.
+        remote = normalize(record.data as Partial<Backup>)
+      }
       const merged = remote ? merge(local, remote, base) : local
-      if (!record) await backups.create({ user: userId, data: merged })
-      else if (stable(remote) !== stable(merged)) await backups.update(record.id, { data: merged })
+      if (!record) await backups.create({ user: userId, data: await seal(key, merged) })
+      else if (!isSealed(record.data) || stable(remote) !== stable(merged)) await backups.update(record.id, { data: await seal(key, merged) })
 
       // If something was logged while this sync was running, keep it and send it next time.
       const now = dataRef.current
@@ -225,19 +268,37 @@ export function useSync(data: Backup, apply: (data: Backup) => void) {
   const signIn = useCallback(
     async (serverInput: string, emailInput: string, password: string, create: boolean) => {
       const url = normalizeServer(serverInput)
+      if (password.length < 8) throw new Error('Your password needs to be at least 8 characters.')
       const next = client(url)
+      const users = next.collection('users')
+      // The server gets a login password made from your password, never the password itself or the diary key.
+      const { loginPassword, key } = await deriveKeys(emailInput, password)
       try {
-        if (create) await next.collection('users').create({ email: emailInput, password, passwordConfirm: password })
+        if (create) await users.create({ email: emailInput, password: loginPassword, passwordConfirm: loginPassword })
       } catch (e) {
         throw new Error(describeError(e, 'signup'))
       }
       try {
-        await next.collection('users').authWithPassword(emailInput, password)
+        await authWithPassword(next, emailInput, loginPassword)
       } catch (e) {
-        throw new Error(describeError(e, 'signin'))
+        if (create || !(e instanceof ClientResponseError && e.status === 400)) throw new Error(describeError(e, 'signin'))
+        // Accounts made before encryption used the password itself: switch them to the login password.
+        try {
+          await authWithPassword(next, emailInput, password)
+        } catch {
+          throw new Error(describeError(e, 'signin'))
+        }
+        try {
+          await users.update(next.authStore.record!.id, { oldPassword: password, password: loginPassword, passwordConfirm: loginPassword })
+          await authWithPassword(next, emailInput, loginPassword)
+        } catch (e2) {
+          next.authStore.clear()
+          throw new Error(describeError(e2, 'signin'))
+        }
       }
+      await writeKey(next.authStore.record!.id, key)
       setStatus({ state: 'syncing' })
-      await runSync(next)
+      await runSync(next, key)
       setServer(url)
       setEmail(emailInput)
     },

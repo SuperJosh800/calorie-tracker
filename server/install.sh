@@ -27,7 +27,9 @@ curl -fsSL -o "$tmp/pb.zip" "https://github.com/pocketbase/pocketbase/releases/d
 echo "$SHA  $tmp/pb.zip" | sha256sum -c --quiet
 unzip -oq "$tmp/pb.zip" pocketbase -d "$tmp"
 install -m 755 "$tmp/pocketbase" "$DIR/pocketbase"
-curl -fsSL -o "$DIR/pb_migrations/1761436800_create_backups.js" "$REPO/server/pb_migrations/1761436800_create_backups.js"
+for m in 1761436800_create_backups.js 1764892800_require_encrypted_backups.js; do
+  curl -fsSL -o "$DIR/pb_migrations/$m" "$REPO/server/pb_migrations/$m"
+done
 chown -R "$SVC_USER:$SVC_USER" "$DIR"
 chmod 700 "$DIR/pb_data"
 

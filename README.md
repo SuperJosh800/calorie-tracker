@@ -34,6 +34,7 @@ works on both iPhone and Android with no app store needed.
   It's remembered by barcode the next time you scan it.
 - **Private and offline**: your diary is stored only on your phone. Use **Settings → Export backup** to keep a copy.
 - **Accounts and sync (optional)**: sign in to your own server to keep the same diary on the app and the website.
+  Diaries are end-to-end encrypted, so the server owner can't read them.
   See [server/README.md](server/README.md) to set one up on a Linux box with Tailscale.
 
 ## Put it on your phone
